@@ -88,7 +88,7 @@ if (CLOUD_ENABLED) {
 const CLOUD_CHUNK = 250000; // nilai besar (mis. riwayat transaksi) dipecah supaya tidak melewati batas 1 MB per dokumen
 const makeCloudStorage = (uid) => {
   const col = cloud.db.collection('users').doc(uid).collection('kv');
-  const MIRROR = 'kasir_u' + uid + '_';
+  const MIRROR = 'kasir_'; // sama dengan penyimpanan lokal lama, jadi data lama di perangkat tetap terbaca
   const readCloud = async (key) => {
     const meta = await col.doc(key).get();
     if (!meta.exists) return null;
@@ -3213,7 +3213,25 @@ function AuthGate({ children }) {
     setBusy(false);
   };
   useEffect(() => { cloud.auth.getRedirectResult().catch(ex => setErr(ERR[ex.code] || 'Gagal masuk: ' + (ex.code || ex.message))); }, []);
-  if (user) return children;
+  const [sync, setSync] = useState('checking');
+  useEffect(() => {
+    if (!user) return;
+    const ref = cloud.db.collection('users').doc(user.uid).collection('kv').doc('_health');
+    const timer = new Promise((_, rej) => setTimeout(() => rej({ code: 'timeout-atau-offline' }), 10000));
+    Promise.race([ref.set({ t: Date.now() }).then(() => ref.get({ source: 'server' })), timer])
+      .then(() => setSync('ok')).catch(ex => setSync(ex.code || ex.message || 'error'));
+  }, [user]);
+  if (user) return (
+    <>
+      {sync !== 'ok' && sync !== 'checking' && (
+        <div style={{ position: 'fixed', left: 8, right: 8, bottom: 8, zIndex: 9999, background: '#fff3cd', color: '#664d03', border: '1px solid #ffda6a', borderRadius: 10, padding: '10px 12px', fontSize: 13, lineHeight: 1.4 }}>
+          ⚠️ Data belum tersinkron ke cloud (kode: {sync}). Data tetap tersimpan di perangkat ini. Cek Firestore Database dan Rules di Firebase.
+          <button type="button" onClick={() => setSync('ok')} style={{ marginLeft: 8, border: 'none', background: 'transparent', color: '#664d03', fontWeight: 700, cursor: 'pointer' }}>Tutup</button>
+        </div>
+      )}
+      {children}
+    </>
+  );
   return (
     <div className="kasir-app" style={{ minHeight: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, background: 'var(--paper)' }}>
       <style>{STYLE}</style>
