@@ -3184,6 +3184,9 @@ function AuthGate({ children }) {
     'auth/invalid-email': 'Format email tidak valid.',
     'auth/network-request-failed': 'Tidak ada koneksi internet. Login pertama butuh internet.',
     'auth/too-many-requests': 'Terlalu banyak percobaan. Coba lagi beberapa menit lagi.',
+    'auth/unauthorized-domain': 'Domain belum diizinkan. Di Firebase: Authentication > Settings > Authorized domains, tambahkan jidancok.github.io.',
+    'auth/operation-not-allowed': 'Metode login ini belum diaktifkan di Firebase (Authentication > Sign-in method).',
+    'auth/account-exists-with-different-credential': 'Email ini sudah terdaftar dengan cara login lain. Masuk dengan cara yang dipakai sebelumnya.',
   };
   const submit = async (e) => {
     e.preventDefault();
@@ -3195,6 +3198,21 @@ function AuthGate({ children }) {
     } catch (ex) { setErr(ERR[ex.code] || 'Gagal masuk: ' + (ex.code || ex.message)); }
     setBusy(false);
   };
+  const googleLogin = async () => {
+    setBusy(true); setErr('');
+    const prov = new firebase.auth.GoogleAuthProvider();
+    try {
+      await cloud.auth.signInWithPopup(prov);
+    } catch (ex) {
+      if (ex.code === 'auth/popup-blocked' || ex.code === 'auth/operation-not-supported-in-this-environment') {
+        try { await cloud.auth.signInWithRedirect(prov); return; } catch (e2) { setErr(ERR[e2.code] || 'Gagal masuk: ' + (e2.code || e2.message)); }
+      } else if (ex.code !== 'auth/popup-closed-by-user' && ex.code !== 'auth/cancelled-popup-request') {
+        setErr(ERR[ex.code] || 'Gagal masuk: ' + (ex.code || ex.message));
+      }
+    }
+    setBusy(false);
+  };
+  useEffect(() => { cloud.auth.getRedirectResult().catch(ex => setErr(ERR[ex.code] || 'Gagal masuk: ' + (ex.code || ex.message))); }, []);
   if (user) return children;
   return (
     <div className="kasir-app" style={{ minHeight: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, background: 'var(--paper)' }}>
@@ -3214,6 +3232,8 @@ function AuthGate({ children }) {
           </div>
           {err && <p style={{ color: 'var(--danger)', fontSize: 13, margin: '0 0 10px' }}>{err}</p>}
           <button className="ka-btn primary" type="submit" disabled={busy} style={{ width: '100%' }}>{busy ? 'Memproses…' : mode === 'masuk' ? 'Masuk' : 'Daftar'}</button>
+          <p style={{ textAlign: 'center', fontSize: 12.5, color: 'var(--ink-soft)', margin: '12px 0' }}>atau</p>
+          <button type="button" className="ka-btn secondary" disabled={busy} onClick={googleLogin} style={{ width: '100%' }}>🔐 Masuk dengan Google</button>
           <p style={{ textAlign: 'center', fontSize: 13, margin: '14px 0 0' }}>
             {mode === 'masuk' ? 'Belum punya akun? ' : 'Sudah punya akun? '}
             <a href="#" onClick={ev => { ev.preventDefault(); setErr(''); setMode(mode === 'masuk' ? 'daftar' : 'masuk'); }}>{mode === 'masuk' ? 'Daftar' : 'Masuk'}</a>
