@@ -16,6 +16,9 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.24.7/babel.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 <style>
   :root { box-sizing: border-box; padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
   html { scroll-padding-top: env(safe-area-inset-top, 0px); height: 100%; }
@@ -62,6 +65,85 @@ window.storage = {
       return { keys, prefix, shared: !!shared };
     } catch (e) { return null; }
   }
+};
+
+// ============ AKUN & SINKRONISASI CLOUD (Firebase) ============
+// Isi FIREBASE_CONFIG dengan config dari Firebase Console. Kalau apiKey dikosongkan,
+// aplikasi tetap jalan seperti biasa (data hanya di perangkat ini, tanpa login).
+const FIREBASE_CONFIG = {
+  apiKey: 'AIzaSyCXIiF9D3wgZ2qi980-xCT8gv_TSspML2E',
+  authDomain: 'terakasir-d635a.firebaseapp.com',
+  projectId: 'terakasir-d635a',
+  storageBucket: 'terakasir-d635a.firebasestorage.app',
+  messagingSenderId: '627552278090',
+  appId: '1:627552278090:web:401db26d968d7fd1d938b3',
+};
+const CLOUD_ENABLED = !!(FIREBASE_CONFIG.apiKey && typeof firebase !== 'undefined');
+let cloud = null;
+if (CLOUD_ENABLED) {
+  firebase.initializeApp(FIREBASE_CONFIG);
+  cloud = { auth: firebase.auth(), db: firebase.firestore() };
+  cloud.db.enablePersistence({ synchronizeTabs: true }).catch(() => {});
+}
+const CLOUD_CHUNK = 250000; // nilai besar (mis. riwayat transaksi) dipecah supaya tidak melewati batas 1 MB per dokumen
+const makeCloudStorage = (uid) => {
+  const col = cloud.db.collection('users').doc(uid).collection('kv');
+  const MIRROR = 'kasir_u' + uid + '_';
+  const readCloud = async (key) => {
+    const meta = await col.doc(key).get();
+    if (!meta.exists) return null;
+    const d = meta.data();
+    if (!d.n) return d.v;
+    const parts = await Promise.all(Array.from({ length: d.n }, (_, i) => col.doc(key + '__' + i).get()));
+    return parts.map(x => (x.exists ? x.data().v : '')).join('');
+  };
+  const writeCloud = (key, value) => {
+    const batch = cloud.db.batch();
+    if (value.length <= CLOUD_CHUNK) {
+      batch.set(col.doc(key), { v: value, n: 0, t: Date.now() });
+    } else {
+      const n = Math.ceil(value.length / CLOUD_CHUNK);
+      for (let i = 0; i < n; i++) batch.set(col.doc(key + '__' + i), { v: value.slice(i * CLOUD_CHUNK, (i + 1) * CLOUD_CHUNK) });
+      batch.set(col.doc(key), { n, t: Date.now() });
+    }
+    return batch.commit();
+  };
+  const lsGet = (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+  const lsSet = (k, v) => { try { localStorage.setItem(k, v); return true; } catch (e) { return false; } };
+  return {
+    async get(key, shared) {
+      let cloudVal = null, reachable = false;
+      try {
+        cloudVal = await Promise.race([readCloud(key), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 5000))]);
+        reachable = true;
+      } catch (e) { /* offline: pakai salinan di perangkat */ }
+      if (reachable && cloudVal !== null) {
+        lsSet(MIRROR + key, cloudVal);
+        return { key, value: cloudVal, shared: !!shared };
+      }
+      let local = lsGet(MIRROR + key);
+      // cloud masih kosong: bawa data lama di perangkat ini (sebelum ada akun) ke akun
+      if (local === null && reachable) local = lsGet('kasir_' + key);
+      if (local === null) return null;
+      if (reachable) { lsSet(MIRROR + key, local); writeCloud(key, local).catch(() => {}); }
+      return { key, value: local, shared: !!shared };
+    },
+    async set(key, value, shared) {
+      lsSet(MIRROR + key, value);
+      // tidak ditunggu: kalau offline, antrean tersimpan di perangkat dan terkirim otomatis saat online
+      writeCloud(key, value).catch(err => console.error('Sinkron cloud gagal', err));
+      return { key, value, shared: !!shared };
+    },
+    async delete(key, shared) {
+      try { localStorage.removeItem(MIRROR + key); } catch (e) { /* ignore */ }
+      col.doc(key).delete().catch(() => {});
+      return { key, deleted: true, shared: !!shared };
+    },
+    async list(prefix, shared) {
+      const keys = Object.keys(localStorage).filter(k => k.startsWith(MIRROR + (prefix || ''))).map(k => k.slice(MIRROR.length));
+      return { keys, prefix, shared: !!shared };
+    },
+  };
 };
 
 
@@ -184,6 +266,15 @@ const STYLE = `
 .ka-stock-badge { align-self: flex-start; font-size: calc(10.5px * var(--fs, 1)); padding: 2px 7px; border-radius: 5px; background: var(--accent-light); color: var(--accent-dark); font-weight: 500; }
 .ka-stock-badge.low { background: var(--rust-light); color: var(--rust); }
 .ka-stock-badge.out { background: var(--danger-light); color: var(--danger); }
+.ka-size-card { grid-column: span 2; background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; font-family: 'IBM Plex Sans', sans-serif; }
+.ka-size-card .name { font-size: calc(13.5px * var(--fs, 1)); font-weight: 600; line-height: 1.3; }
+.ka-size-row { display: flex; gap: 6px; }
+.ka-size-btn { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 8px 4px; border: 1px solid var(--border); border-radius: 10px; background: var(--accent-light); color: var(--accent-dark); cursor: pointer; font-family: inherit; font-size: calc(12px * var(--fs, 1)); }
+.ka-size-btn b { font-size: calc(14px * var(--fs, 1)); }
+.ka-size-btn .mono { color: var(--rust); font-weight: 600; }
+.ka-size-btn small { font-size: calc(10px * var(--fs, 1)); color: var(--ink-soft); }
+.ka-size-btn:hover:not(:disabled) { border-color: var(--accent); }
+.ka-size-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
 .ka-cart {
   background: var(--paper-light); border: 1px solid var(--border); border-radius: 14px;
@@ -499,6 +590,61 @@ const SEED_EXPENSE_ITEMS = [
   { id: uid(), name: 'Listrik', unit: 'bulan', price: 0, baseQty: 1, baseUnit: 'bulan' },
   { id: uid(), name: 'Plastik', unit: 'pack', price: 0, baseQty: 1, baseUnit: 'pack' },
 ];
+
+// ---- Menu Tera Drink.co (dipakai tombol "Impor Menu" di tab Produk) ----
+const MENU_TERA = [
+  { name: 'Americano', price: 10000, category: 'Coffee' },
+  { name: 'Cappuccino', price: 15000, category: 'Coffee' },
+  { name: 'Kopi Gula Aren', price: 15000, category: 'Coffee' },
+  { name: 'Mocaccino', price: 15000, category: 'Coffee' },
+  { name: 'Ice Latte', price: 15000, category: 'Coffee' },
+  { name: 'Espresso Hot', price: 8000, category: 'Coffee' },
+  { name: 'Es Coklat S', price: 8000, category: 'Non Coffee' },
+  { name: 'Es Coklat M', price: 10000, category: 'Non Coffee' },
+  { name: 'Es Coklat J', price: 15000, category: 'Non Coffee' },
+  { name: 'Matcha S', price: 10000, category: 'Non Coffee' },
+  { name: 'Matcha M', price: 12000, category: 'Non Coffee' },
+  { name: 'Matcha J', price: 15000, category: 'Non Coffee' },
+  { name: 'Taro S', price: 8000, category: 'Non Coffee' },
+  { name: 'Taro M', price: 10000, category: 'Non Coffee' },
+  { name: 'Taro J', price: 15000, category: 'Non Coffee' },
+  { name: 'Teh Telang S', price: 5000, category: 'Non Coffee' },
+  { name: 'Teh Telang J', price: 10000, category: 'Non Coffee' },
+];
+// nama lama -> nama baru (id, resep, dan stok produk lama tetap dipakai)
+const MENU_RENAMES = {
+  'es coklat reguler': 'Es Coklat S',
+  'es coklat large': 'Es Coklat M',
+  'es coklat jumbo': 'Es Coklat J',
+  'es teh telang': 'Teh Telang S',
+  'gula aren': 'Kopi Gula Aren',
+  'latte': 'Ice Latte',
+};
+
+// ---- Ukuran produk (S/M/J) & pengelompokan kartu di layar kasir ----
+const SIZE_OPTIONS = [['', 'Tanpa ukuran'], ['S', 'S · 14 oz'], ['M', 'M · 16 oz'], ['J', 'J · 22 oz']];
+const SIZE_ORDER = { S: 1, M: 2, J: 3 };
+const CATEGORY_PRESETS = ['Coffee', 'Non Coffee', 'Add-on'];
+// ukuran dibaca dari field `size`, atau dari akhiran nama (S/M/J, Reguler, Large, Jumbo) untuk produk lama
+const parseNameSize = (p) => {
+  const strip = (n) => n.replace(/\s+(S|M|J)$/i, '');
+  if (p.size !== undefined) return { base: p.baseName || strip(p.name), size: p.size || '' };
+  const m = (p.name || '').match(/^(.*?)\s+(S|M|J|Reguler|Large|Jumbo)$/i);
+  if (m) return { base: m[1], size: { s: 'S', m: 'M', j: 'J', reguler: 'S', large: 'M', jumbo: 'J' }[m[2].toLowerCase()] };
+  return { base: p.name, size: '' };
+};
+const clusterProducts = (items) => {
+  const out = []; const idx = {};
+  items.forEach(p => {
+    const { base, size } = parseNameSize(p);
+    if (!size) { out.push({ single: p }); return; }
+    const k = base.trim().toLowerCase();
+    if (idx[k] === undefined) { idx[k] = out.length; out.push({ base, sizes: [] }); }
+    out[idx[k]].sizes.push({ p, size });
+  });
+  out.forEach(c => { if (c.sizes) c.sizes.sort((a, b) => (SIZE_ORDER[a.size] || 9) - (SIZE_ORDER[b.size] || 9)); });
+  return out;
+};
 
 function KasirApp() {
   const [ready, setReady] = useState(false);
@@ -1371,12 +1517,12 @@ function KasirApp() {
 
   // ---- produk logic ----
   const openNewProduct = () => {
-    setPForm({ name: '', price: '', stock: '', category: '', recipe: [] });
+    setPForm({ name: '', size: '', price: '', stock: '', category: '', recipe: [] });
     setProductModal('new');
   };
   const openEditProduct = (p) => {
     setPForm({
-      name: p.name, price: String(p.price), stock: String(p.stock), category: p.category || '',
+      ...(() => { const ns = parseNameSize(p); return { name: ns.base, size: ns.size }; })(), price: String(p.price), stock: String(p.stock), category: p.category || '',
       recipe: (p.recipe || []).map(r => ({ expenseItemId: r.expenseItemId, qty: String(r.qty) })),
     });
     setProductModal(p);
@@ -1396,7 +1542,9 @@ function KasirApp() {
   const submitProduct = async () => {
     if (!pForm.name.trim() || pForm.price === '' || pForm.stock === '') return;
     const payload = {
-      name: pForm.name.trim(),
+      name: pForm.name.trim() + (pForm.size ? ' ' + pForm.size : ''),
+      baseName: pForm.name.trim(),
+      size: pForm.size || '',
       price: Math.max(0, parseFloat(pForm.price) || 0),
       stock: Math.max(0, parseInt(pForm.stock) || 0),
       category: pForm.category.trim() || 'Lainnya',
@@ -1410,6 +1558,30 @@ function KasirApp() {
       await saveProducts(products.map(p => p.id === productModal.id ? { ...p, ...payload } : p));
     }
     closeProductModal();
+  };
+
+  const importMenuTera = async () => {
+    const norm = (x) => (x || '').trim().toLowerCase();
+    const renamed = [];
+    const added = [];
+    const next = products.map(p => {
+      const to = MENU_RENAMES[norm(p.name)];
+      if (to && !products.some(q => norm(q.name) === norm(to))) { renamed.push(`${p.name} → ${to}`); return { ...p, name: to }; }
+      return p;
+    });
+    MENU_TERA.forEach(m => {
+      if (!next.some(p => norm(p.name) === norm(m.name))) {
+        next.push({ id: uid(), name: m.name, price: m.price, stock: 20, category: m.category, recipe: [] });
+        added.push(m.name);
+      }
+    });
+    if (renamed.length === 0 && added.length === 0) { window.alert('Menu sudah lengkap, tidak ada yang perlu diimpor.'); return; }
+    const ok = window.confirm(
+      `Impor menu Tera Drink.co?\n\nNama diganti (${renamed.length}):\n${renamed.join('\n') || '-'}\n\nProduk baru (${added.length}), stok awal 20, resep kosong:\n${added.join(', ') || '-'}\n\nCatatan: transaksi lama tetap memakai nama lama, jadi margin transaksi lama untuk nama yang diganti tidak terhitung. Backup dulu kalau ragu.`
+    );
+    if (!ok) return;
+    await saveProducts(next);
+    window.alert('Menu berhasil diimpor. Isi resep dan stok produk baru di tab Produk.');
   };
 
   const deleteProduct = async (id) => {
@@ -1960,17 +2132,38 @@ function KasirApp() {
                     <div key={group.category} className="ka-category-group">
                       <h3 className="ka-category-title">{group.category}</h3>
                       <div className="ka-product-grid">
-                        {group.items.map(p => {
-                          const inCart = cart.find(c => c.productId === p.id);
-                          const availableStock = p.stock - (inCart ? inCart.qty : 0);
+                        {clusterProducts(group.items).map(c => {
+                          if (c.single) {
+                            const p = c.single;
+                            const inCart = cart.find(x => x.productId === p.id);
+                            const availableStock = p.stock - (inCart ? inCart.qty : 0);
+                            return (
+                              <button key={p.id} className="ka-product-card" disabled={availableStock <= 0} onClick={() => addToCart(p)}>
+                                <span className={`ka-stock-badge ${p.stock === 0 ? 'out' : p.stock < 5 ? 'low' : ''}`}>
+                                  {p.stock === 0 ? 'Habis' : `Stok ${p.stock}`}
+                                </span>
+                                <span className="name">{p.name}</span>
+                                <span className="price mono">{formatRupiah(p.price)}</span>
+                              </button>
+                            );
+                          }
                           return (
-                            <button key={p.id} className="ka-product-card" disabled={availableStock <= 0} onClick={() => addToCart(p)}>
-                              <span className={`ka-stock-badge ${p.stock === 0 ? 'out' : p.stock < 5 ? 'low' : ''}`}>
-                                {p.stock === 0 ? 'Habis' : `Stok ${p.stock}`}
-                              </span>
-                              <span className="name">{p.name}</span>
-                              <span className="price mono">{formatRupiah(p.price)}</span>
-                            </button>
+                            <div key={c.base + c.sizes[0].p.id} className="ka-size-card">
+                              <span className="name">{c.base}</span>
+                              <div className="ka-size-row">
+                                {c.sizes.map(({ p, size }) => {
+                                  const inCart = cart.find(x => x.productId === p.id);
+                                  const avail = p.stock - (inCart ? inCart.qty : 0);
+                                  return (
+                                    <button key={p.id} className="ka-size-btn" disabled={avail <= 0} onClick={() => addToCart(p)}>
+                                      <b>{size}</b>
+                                      <span className="mono">{formatRupiah(p.price)}</span>
+                                      <small>{avail <= 0 ? 'Habis' : `Stok ${avail}`}</small>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
                           );
                         })}
                       </div>
@@ -2064,9 +2257,14 @@ function KasirApp() {
             <div>
               <div className="ka-produk-head">
                 <h2>{products.length} produk terdaftar</h2>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button className="ka-btn secondary" style={{ width: 'auto' }} onClick={importMenuTera}>
+                  <Ico size={15}>📥</Ico> Impor Menu
+                </button>
                 <button className="ka-btn primary" style={{ width: 'auto' }} onClick={openNewProduct}>
                   <Ico size={15}>➕</Ico> Tambah Produk
                 </button>
+                </div>
               </div>
 
               {products.length === 0 ? (
@@ -2624,8 +2822,16 @@ function KasirApp() {
               <button onClick={closeProductModal}><Ico size={18}>✖️</Ico></button>
             </h3>
             <div className="ka-field">
-              <label>Nama Produk</label>
+              <label>Nama Menu (tanpa ukuran)</label>
               <input value={pForm.name} onChange={e => setPForm({ ...pForm, name: e.target.value })} placeholder="Contoh: Kopi Sachet" />
+            </div>
+            <div className="ka-field">
+              <label>Ukuran</label>
+              <div className="ka-chips" style={{ marginBottom: 0 }}>
+                {SIZE_OPTIONS.map(([val, label]) => (
+                  <button type="button" key={val || 'none'} className={`ka-chip ${(pForm.size || '') === val ? 'active' : ''}`} onClick={() => setPForm({ ...pForm, size: val })}>{label}</button>
+                ))}
+              </div>
             </div>
             <div className="ka-field-row">
               <div className="ka-field">
@@ -2639,6 +2845,11 @@ function KasirApp() {
             </div>
             <div className="ka-field">
               <label>Kategori</label>
+              <div className="ka-chips" style={{ marginBottom: 8 }}>
+                {Array.from(new Set([...CATEGORY_PRESETS, ...products.map(x => x.category).filter(Boolean)])).map(c => (
+                  <button type="button" key={c} className={`ka-chip ${pForm.category === c ? 'active' : ''}`} onClick={() => setPForm({ ...pForm, category: c })}>{c}</button>
+                ))}
+              </div>
               <input value={pForm.category} onChange={e => setPForm({ ...pForm, category: e.target.value })} placeholder="Contoh: Minuman" />
             </div>
 
@@ -2864,6 +3075,15 @@ function KasirApp() {
               <button className="ka-btn secondary" onClick={() => setShowSettings(false)}>Batal</button>
               <button className="ka-btn primary" onClick={submitSettings}>Simpan</button>
             </div>
+            {window.cloudUser && (
+              <div className="ka-backup-section">
+                <label>Akun</label>
+                <p>Masuk sebagai <b>{window.cloudUser.email}</b>. Data tersinkron ke akun ini, jadi bisa dibuka di HP atau perangkat lain.</p>
+                <div className="ka-modal-actions" style={{ marginTop: 0 }}>
+                  <button className="ka-btn secondary" onClick={() => { if (window.confirm('Keluar dari akun di perangkat ini?')) window.cloudUser.signOut(); }}>Keluar</button>
+                </div>
+              </div>
+            )}
             <div className="ka-backup-section">
               <label>Laporan Excel</label>
               <p>Unduh laporan bisnis lengkap (.xlsx): ringkasan margin & insight, harian/mingguan/bulanan, per menu, jam ramai, transaksi, pengeluaran.</p>
@@ -2941,8 +3161,71 @@ function KasirApp() {
 }
 
 
+function AuthGate({ children }) {
+  const [user, setUser] = useState(undefined); // undefined = memeriksa, null = belum login
+  const [mode, setMode] = useState('masuk');
+  const [email, setEmail] = useState('');
+  const [pw, setPw] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => cloud.auth.onAuthStateChanged(u => {
+    if (u) {
+      window.storage = makeCloudStorage(u.uid);
+      window.cloudUser = { email: u.email, signOut: () => cloud.auth.signOut().then(() => window.location.reload()) };
+    }
+    setUser(u || null);
+  }), []);
+  const ERR = {
+    'auth/invalid-credential': 'Email atau kata sandi salah.',
+    'auth/wrong-password': 'Email atau kata sandi salah.',
+    'auth/user-not-found': 'Akun belum terdaftar. Pilih "Daftar".',
+    'auth/email-already-in-use': 'Email ini sudah terdaftar. Pilih "Masuk".',
+    'auth/weak-password': 'Kata sandi minimal 6 karakter.',
+    'auth/invalid-email': 'Format email tidak valid.',
+    'auth/network-request-failed': 'Tidak ada koneksi internet. Login pertama butuh internet.',
+    'auth/too-many-requests': 'Terlalu banyak percobaan. Coba lagi beberapa menit lagi.',
+  };
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!email.trim() || !pw) return;
+    setBusy(true); setErr('');
+    try {
+      if (mode === 'masuk') await cloud.auth.signInWithEmailAndPassword(email.trim(), pw);
+      else await cloud.auth.createUserWithEmailAndPassword(email.trim(), pw);
+    } catch (ex) { setErr(ERR[ex.code] || 'Gagal masuk: ' + (ex.code || ex.message)); }
+    setBusy(false);
+  };
+  if (user) return children;
+  return (
+    <div className="kasir-app" style={{ minHeight: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, background: 'var(--paper)' }}>
+      <style>{STYLE}</style>
+      {user === undefined ? (
+        <p style={{ color: 'var(--ink-soft)' }}>Memeriksa akun…</p>
+      ) : (
+        <form onSubmit={submit} className="ka-modal" style={{ maxWidth: 380 }}>
+          <h3>{mode === 'masuk' ? 'Masuk ke Kasir' : 'Daftar Akun Baru'}</h3>
+          <div className="ka-field">
+            <label>Email</label>
+            <input type="email" autoComplete="username" value={email} onChange={ev => setEmail(ev.target.value)} placeholder="nama@email.com" />
+          </div>
+          <div className="ka-field">
+            <label>Kata sandi</label>
+            <input type="password" autoComplete={mode === 'masuk' ? 'current-password' : 'new-password'} value={pw} onChange={ev => setPw(ev.target.value)} placeholder="Minimal 6 karakter" />
+          </div>
+          {err && <p style={{ color: 'var(--danger)', fontSize: 13, margin: '0 0 10px' }}>{err}</p>}
+          <button className="ka-btn primary" type="submit" disabled={busy} style={{ width: '100%' }}>{busy ? 'Memproses…' : mode === 'masuk' ? 'Masuk' : 'Daftar'}</button>
+          <p style={{ textAlign: 'center', fontSize: 13, margin: '14px 0 0' }}>
+            {mode === 'masuk' ? 'Belum punya akun? ' : 'Sudah punya akun? '}
+            <a href="#" onClick={ev => { ev.preventDefault(); setErr(''); setMode(mode === 'masuk' ? 'daftar' : 'masuk'); }}>{mode === 'masuk' ? 'Daftar' : 'Masuk'}</a>
+          </p>
+        </form>
+      )}
+    </div>
+  );
+}
+
 const root = ReactDOM.createRoot(document.getElementById('root'));
-root.render(<KasirApp />);
+root.render(CLOUD_ENABLED ? <AuthGate><KasirApp /></AuthGate> : <KasirApp />);
 </script>
 <script>
   if ('serviceWorker' in navigator) {
