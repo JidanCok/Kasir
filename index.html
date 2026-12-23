@@ -306,6 +306,9 @@ const STYLE = `
 .ka-month-title { font-weight: 700; font-size: calc(15px * var(--fs, 1)); display: flex; align-items: center; gap: 6px; }
 .ka-month-total { font-weight: 700; font-size: calc(16px * var(--fs, 1)); color: var(--accent-dark); }
 .ka-month-meta { grid-column: 1 / -1; font-size: calc(12px * var(--fs, 1)); color: var(--ink-soft); }
+.ka-sync-note { margin-top: 12px; background: #fff8e6; border: 1px solid #ffda6a; border-radius: 12px; padding: 12px 14px; font-size: calc(13px * var(--fs, 1)); line-height: 1.5; color: #664d03; }
+.ka-sync-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 8px; }
+.ka-sync-row span { font-weight: 600; }
 .ka-merge-select { max-width: 190px; padding: 6px 8px; border: 1px solid var(--rust); border-radius: 8px; background: #fff; font-family: inherit; font-size: calc(12px * var(--fs, 1)); color: var(--ink, #1f2a24); }
 .ka-month-body { padding-left: 2px; }
 .ka-cat-hint { margin: 0; padding: 8px 16px 12px; font-size: calc(12px * var(--fs, 1)); color: var(--ink-soft); }
@@ -1065,7 +1068,7 @@ function KasirApp() {
       const asc = (a, b) => a.timestamp - b.timestamp;
       const payLabel = (t) => (t.paymentMethod === 'qris' ? 'QRIS' : 'Tunai');
       const hasRecipe = (p) => !!p && (p.recipe || []).length > 0;
-      const findProduct = (it) => { const nm = canonName(it.name); return products.find(p => p.name === nm && p.price === it.price) || products.find(p => p.name === nm); };
+      const findProduct = (it) => { const nm = itemName(it); return products.find(p => p.name === nm && p.price === it.price) || products.find(p => p.name === nm); };
 
       const totalRevenue = sum(transactions, t => t.total);
       const totalExpense = sum(expenseEntries, e => e.total);
@@ -1127,7 +1130,7 @@ function KasirApp() {
         // diskon dibagi proporsional ke tiap item, supaya total per menu = total pendapatan
         const ratio = t.subtotal > 0 ? t.total / t.subtotal : 1;
         t.items.forEach(it => {
-          const m = menuSlot(canonName(it.name));
+          const m = menuSlot(itemName(it));
           const lineNet = it.price * it.qty * ratio;
           m.qty += it.qty;
           m.rev += lineNet;
@@ -1479,7 +1482,7 @@ function KasirApp() {
     await saveTransactions(transactions.filter(t => t.id !== trx.id));
     // kembalikan stok produk yang namanya cocok dengan item di transaksi ini
     const nextProducts = products.map(p => {
-      const sold = trx.items.find(it => canonName(it.name) === p.name);
+      const sold = trx.items.find(it => itemName(it) === p.name);
       return sold ? { ...p, stock: p.stock + sold.qty } : p;
     });
     await saveProducts(nextProducts);
@@ -1657,12 +1660,6 @@ function KasirApp() {
     } catch (e) { setSaveError(true); }
   };
 
-  const mergeItemName = async (oldName, targetName) => {
-    if (!oldName || !targetName || oldName === targetName) return;
-    if (!window.confirm(`Gabungkan "${oldName}" ke "${targetName}" di laporan?\n\nRiwayat transaksi lama tidak diubah. Hanya penghitungan di laporan yang digabung.`)) return;
-    await saveNameAliases({ ...nameAliases, [oldName]: targetName });
-  };
-
   const saveClosings = async (next) => {
     setClosings(next);
     try {
@@ -1710,7 +1707,7 @@ function KasirApp() {
     const trx = {
       id: uid().toUpperCase(),
       timestamp: Date.now(),
-      items: cart.map(c => ({ name: c.name, price: c.price, qty: c.qty })),
+      items: cart.map(c => ({ productId: c.productId, name: c.name, price: c.price, qty: c.qty })),
       subtotal: cartTotal,
       discountPercent: discountPercent,
       discountAmount: discountAmount,
@@ -1777,7 +1774,12 @@ function KasirApp() {
       await saveProducts([...products, { id: uid(), ...payload }]);
     } else {
       await saveProducts(products.map(p => p.id === productModal.id ? { ...p, ...payload } : p));
-      if (productModal.name && productModal.name !== payload.name) await saveNameAliases({ ...nameAliases, [productModal.name]: payload.name });
+      if (productModal.name && productModal.name !== payload.name) {
+        const oldId = productModal.id;
+        const fromNames = Array.from(new Set(transactions.flatMap(t => t.items).filter(it => it.productId === oldId || it.name === productModal.name || itemName(it) === productModal.name).map(it => it.name)));
+        if (fromNames.length > 0) await saveTransactions(renameInHistory(transactions, fromNames, payload.name));
+        await saveNameAliases({ ...nameAliases, [productModal.name]: payload.name });
+      }
     }
     closeProductModal();
   };
@@ -1807,7 +1809,47 @@ function KasirApp() {
     window.alert('Menu berhasil diimpor. Isi resep dan stok produk baru di tab Produk.');
   };
 
+  // ---- sinkron nama produk <-> riwayat ----
+  const renameInHistory = (list, fromNames, toName) => list.map(t => ({
+    ...t,
+    items: t.items.map(it => (fromNames.includes(it.name) ? { ...it, name: toName } : it)),
+  }));
+
+  const mergeItemName = async (oldName, targetName) => {
+    if (!oldName || !targetName || oldName === targetName) return;
+    if (!window.confirm(`Ubah nama "${oldName}" di riwayat menjadi "${targetName}"?\n\nTotal penjualan tidak berubah.`)) return;
+    const fromNames = Array.from(new Set(transactions.flatMap(t => t.items).filter(it => itemName(it) === oldName).map(it => it.name)));
+    await saveTransactions(renameInHistory(transactions, fromNames, targetName));
+  };
+
+  const syncHistoryNames = async () => {
+    const normName = (x) => (x || '').toLowerCase().replace(/\breguler\b/g, 's').replace(/\b(large|medium)\b/g, 'm').replace(/\bjumbo\b/g, 'j').replace(/[^a-z0-9]/g, '');
+    const byNorm = {};
+    products.forEach(p => { byNorm[normName(p.name)] = p.name; });
+    const mapping = {};
+    const leftovers = new Set();
+    transactions.forEach(t => t.items.forEach(it => {
+      const cur = itemName(it);
+      if (products.some(p => p.name === cur)) { if (cur !== it.name) mapping[it.name] = cur; return; }
+      const guess = byNorm[normName(cur)];
+      if (guess) mapping[it.name] = guess; else leftovers.add(it.name);
+    }));
+    const lines = Object.entries(mapping).map(([a, b]) => `${a} → ${b}`);
+    if (lines.length === 0 && leftovers.size === 0) { window.alert('Nama di riwayat sudah sama dengan daftar produk.'); return; }
+    const ok = window.confirm(`Sinkronkan nama di riwayat dengan daftar produk?\n\nDisamakan (${lines.length}):\n${lines.join('\n') || '-'}\n\nBelum ada padanannya (${leftovers.size}): ${Array.from(leftovers).join(', ') || '-'}\n${leftovers.size ? 'Yang ini bisa dipilihkan padanannya manual di bawah tabel Terjual per Item.\n' : ''}\nTotal penjualan tidak berubah. Lanjutkan?`);
+    if (!ok || lines.length === 0) return;
+    await saveTransactions(transactions.map(t => ({ ...t, items: t.items.map(it => (mapping[it.name] ? { ...it, name: mapping[it.name] } : it)) })));
+  };
+
   const deleteProduct = async (id) => {
+    const pr = products.find(p => p.id === id);
+    if (!pr) return;
+    let sold = 0;
+    transactions.forEach(t => t.items.forEach(it => { if (itemName(it) === pr.name) sold += it.qty; }));
+    const warn = sold > 0
+      ? `Hapus produk "${pr.name}"?\n\nProduk ini sudah terjual ${sold} pcs di riwayat. Riwayat transaksi tetap tersimpan dan total penjualan tidak berubah, tetapi nama "${pr.name}" tidak akan muncul lagi di Terjual per Item (karena produknya sudah tidak ada).\n\nResep dan stoknya ikut hilang. Lanjutkan?`
+      : `Hapus produk "${pr.name}"? Resep dan stoknya ikut hilang. Lanjutkan?`;
+    if (!window.confirm(warn)) return;
     await saveProducts(products.filter(p => p.id !== id));
   };
 
@@ -1837,27 +1879,43 @@ function KasirApp() {
     };
   }, [nameAliases]);
 
+  // nama item di laporan: ikut nama produk saat ini (lewat productId), kalau tidak ada pakai alias nama lama
+  const itemName = useMemo(() => (it) => {
+    if (it.productId) {
+      const pr = products.find(x => x.id === it.productId);
+      if (pr) return pr.name;
+    }
+    return canonName(it.name);
+  }, [products, canonName]);
+
   const itemSalesSummary = useMemo(() => {
     const map = {};
     transactions.forEach(t => {
       const isToday = t.timestamp >= todayStart.getTime();
       const isThisWeek = t.timestamp >= weekStart.getTime();
       t.items.forEach(it => {
-        const nm = canonName(it.name);
+        const nm = itemName(it);
         if (!map[nm]) map[nm] = { name: nm, today: 0, thisWeek: 0 };
         if (isThisWeek) map[nm].thisWeek += it.qty;
         if (isToday) map[nm].today += it.qty;
       });
     });
     return Object.values(map).sort((a, b) => b.thisWeek - a.thisWeek);
-  }, [transactions, canonName]);
+  }, [transactions, itemName]);
+
+  const itemSalesKnown = useMemo(() => itemSalesSummary.filter(it => products.some(p => p.name === it.name)), [itemSalesSummary, products]);
+  const unmatchedItemNames = useMemo(() => {
+    const set = new Set();
+    transactions.forEach(t => t.items.forEach(it => { const nm = itemName(it); if (!products.some(p => p.name === nm)) set.add(nm); }));
+    return Array.from(set);
+  }, [transactions, products, itemName]);
 
   const topSellingAllTime = useMemo(() => {
     const map = {};
-    transactions.forEach(t => t.items.forEach(it => { const nm = canonName(it.name); map[nm] = (map[nm] || 0) + it.qty; }));
+    transactions.forEach(t => t.items.forEach(it => { const nm = itemName(it); map[nm] = (map[nm] || 0) + it.qty; }));
     const sorted = Object.entries(map).sort((a, b) => b[1] - a[1]);
     return sorted.length ? { name: sorted[0][0], qty: sorted[0][1] } : null;
-  }, [transactions, canonName]);
+  }, [transactions, itemName]);
 
   const busiestHour = useMemo(() => {
     if (transactions.length === 0) return null;
@@ -1887,14 +1945,14 @@ function KasirApp() {
       if (t.paymentMethod === 'qris') { current.qris += t.total; current.qrisCount += 1; }
       else { current.cash += t.total; current.cashCount += 1; }
       t.items.forEach(it => {
-        const nm = canonName(it.name);
+        const nm = itemName(it);
         if (!current.itemMap[nm]) current.itemMap[nm] = { name: nm, qty: 0, total: 0 };
         current.itemMap[nm].qty += it.qty;
         current.itemMap[nm].total += it.price * it.qty;
       });
     });
     return groups.map(g => ({ ...g, itemBreakdown: Object.values(g.itemMap).sort((a, b) => b.qty - a.qty) }));
-  }, [transactions, canonName]);
+  }, [transactions, itemName]);
 
   const transactionsByMonth = useMemo(() => {
     const months = [];
@@ -2672,41 +2730,50 @@ function KasirApp() {
                 </div>
               )}
 
-              {itemSalesSummary.length > 0 && (
+              {(itemSalesKnown.length > 0 || unmatchedItemNames.length > 0) && (
                 <div style={{ marginBottom: 24 }}>
-                  <h2 style={{ fontFamily: "'Space Grotesk', sans-serif", fontSize: 'calc(16px * var(--fs, 1))', margin: '0 0 10px' }}>Terjual per Item</h2>
-                  <div className="ka-table-wrap">
-                    <table className="ka-table">
-                      <thead>
-                        <tr>
-                          <th>Item</th>
-                          <th>Hari Ini</th>
-                          <th>Minggu Ini</th>
-                          <th></th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {itemSalesSummary.map(it => (
-                          <tr key={it.name}>
-                            <td style={{ fontWeight: 600 }}>{it.name}</td>
-                            <td className="mono">{it.today} pcs</td>
-                            <td className="mono" style={{ fontWeight: 600, color: 'var(--rust)' }}>{it.thisWeek} pcs</td>
-                            <td>
-                              {!products.some(p => p.name === it.name) && (
-                                <select className="ka-merge-select" value="" onChange={e => { if (e.target.value) mergeItemName(it.name, e.target.value); }}>
-                                  <option value="">Nama lama · gabungkan ke…</option>
-                                  {products.map(p => <option key={p.id} value={p.name}>{p.name}</option>)}
-                                </select>
-                              )}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                  <div className="ka-produk-head" style={{ marginBottom: 10 }}>
+                    <h2 style={{ fontFamily: "'Space Grotesk', sans-serif", fontSize: 'calc(16px * var(--fs, 1))', margin: 0 }}>Terjual per Item</h2>
+                    <button className="ka-btn secondary" style={{ width: 'auto' }} onClick={syncHistoryNames}>🔄 Sinkronkan nama dengan Produk</button>
                   </div>
+                  {itemSalesKnown.length > 0 && (
+                    <div className="ka-table-wrap">
+                      <table className="ka-table">
+                        <thead>
+                          <tr>
+                            <th>Item</th>
+                            <th>Hari Ini</th>
+                            <th>Minggu Ini</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {itemSalesKnown.map(it => (
+                            <tr key={it.name}>
+                              <td style={{ fontWeight: 600 }}>{it.name}</td>
+                              <td className="mono">{it.today} pcs</td>
+                              <td className="mono" style={{ fontWeight: 600, color: 'var(--rust)' }}>{it.thisWeek} pcs</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                  {unmatchedItemNames.length > 0 && (
+                    <div className="ka-sync-note">
+                      <b>⚠️ {unmatchedItemNames.length} nama di riwayat belum cocok dengan produk</b>, jadi tidak ditampilkan di tabel. Total penjualan tetap aman. Klik tombol Sinkronkan di atas, atau pilih padanannya satu per satu:
+                      {unmatchedItemNames.map(nm => (
+                        <div className="ka-sync-row" key={nm}>
+                          <span>{nm}</span>
+                          <select className="ka-merge-select" value="" onChange={e => { if (e.target.value) mergeItemName(nm, e.target.value); }}>
+                            <option value="">Ubah jadi…</option>
+                            {products.map(p => <option key={p.id} value={p.name}>{p.name}</option>)}
+                          </select>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
-
               {transactions.length === 0 ? (
                 <div className="ka-empty-state">
                   <Ico size={34}>🕘</Ico>
