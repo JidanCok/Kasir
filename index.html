@@ -275,6 +275,26 @@ const STYLE = `
 .ka-size-btn small { font-size: calc(10px * var(--fs, 1)); color: var(--ink-soft); }
 .ka-size-btn:hover:not(:disabled) { border-color: var(--accent); }
 .ka-size-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.ka-cat-box { background: #fff; border: 1px solid var(--border); border-radius: 12px; margin-bottom: 16px; overflow: hidden; }
+.ka-cat-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 12px 16px; cursor: pointer; }
+.ka-cat-head h3 { margin: 0; display: flex; align-items: center; gap: 8px; font-size: calc(15px * var(--fs, 1)); }
+.ka-cat-head p { margin: 2px 0 0; font-size: calc(12.5px * var(--fs, 1)); color: var(--ink-soft); }
+.ka-cat-count { background: var(--accent-light); color: var(--accent-dark); border-radius: 999px; font-size: calc(12px * var(--fs, 1)); padding: 1px 9px; font-weight: 600; }
+.ka-cat-toggle { color: var(--ink-soft); font-size: 12px; }
+.ka-cat-add { display: flex; gap: 8px; padding: 0 16px 12px; }
+.ka-cat-add input { flex: 1; min-width: 0; padding: 9px 12px; border: 1px solid var(--border); border-radius: 10px; font-family: inherit; font-size: calc(14px * var(--fs, 1)); }
+.ka-cat-rows { border-top: 1px solid var(--border); }
+.ka-cat-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 9px 16px; border-bottom: 1px solid var(--border); }
+.ka-cat-row:last-child { border-bottom: none; }
+.ka-cat-name { display: flex; flex-direction: column; min-width: 0; }
+.ka-cat-name b { font-size: calc(14px * var(--fs, 1)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ka-cat-name small { color: var(--ink-soft); font-size: calc(11.5px * var(--fs, 1)); }
+.ka-cat-actions { display: flex; gap: 4px; flex-shrink: 0; }
+.ka-icon-btn { width: 34px; height: 34px; display: flex; align-items: center; justify-content: center; border: 1px solid var(--border); border-radius: 8px; background: #fff; cursor: pointer; font-size: 14px; color: var(--ink, #1f2a24); }
+.ka-icon-btn:hover:not(:disabled) { background: var(--accent-light); }
+.ka-icon-btn:disabled { opacity: 0.3; cursor: default; }
+.ka-icon-btn.danger:hover:not(:disabled) { background: var(--danger-light); color: var(--danger); border-color: var(--danger); }
+.ka-cat-hint { margin: 0; padding: 8px 16px 12px; font-size: calc(12px * var(--fs, 1)); color: var(--ink-soft); }
 
 .ka-cart {
   background: var(--paper-light); border: 1px solid var(--border); border-radius: 14px;
@@ -662,6 +682,9 @@ function KasirApp() {
   const [heldCarts, setHeldCarts] = useState([]);
   const [backupMeta, setBackupMeta] = useState({ lastBackupAt: null, snoozedUntil: null });
   const [closings, setClosings] = useState([]);
+  const [categoryList, setCategoryList] = useState([]);
+  const [catInput, setCatInput] = useState('');
+  const [catOpen, setCatOpen] = useState(true);
   const [uiSettings, setUiSettings] = useState({ fontScale: 'medium' });
   const [closeDate, setCloseDate] = useState(toDateInputValue(new Date()));
   const [closeForm, setCloseForm] = useState({ openingCash: '', cashOut: '', counted: '', qrisReceived: '', note: '' });
@@ -748,6 +771,12 @@ function KasirApp() {
         const ui = await window.storage.get('ui-settings');
         if (ui && ui.value) loadedUi = { ...loadedUi, ...JSON.parse(ui.value) };
       } catch (e) { /* none yet */ }
+      let loadedCats = null;
+      try {
+        const ct = await window.storage.get('categories');
+        if (ct && ct.value) loadedCats = JSON.parse(ct.value);
+      } catch (e) { /* none yet */ }
+      const mergedCats = Array.from(new Set([...(loadedCats || CATEGORY_PRESETS), ...loadedProducts.map(p => p.category).filter(Boolean)]));
       setProducts(loadedProducts);
       setTransactions(loadedTransactions);
       setStoreSettings(loadedSettings);
@@ -757,6 +786,10 @@ function KasirApp() {
       setHeldCarts(loadedHeldCarts);
       setBackupMeta(loadedBackupMeta);
       setClosings(loadedClosings);
+      setCategoryList(mergedCats);
+      if (!loadedCats || mergedCats.length !== loadedCats.length) {
+        try { window.storage.set('categories', JSON.stringify(mergedCats)); } catch (e) { /* ignore */ }
+      }
       setUiSettings(loadedUi);
       setReady(true);
       // persist seed if this was a first run
@@ -905,7 +938,7 @@ function KasirApp() {
       exportedAt: new Date().toISOString(),
       app: 'warung-kasir-backup',
       version: 1,
-      products, transactions, storeSettings, expenseItems, expenseEntries, closings,
+      products, transactions, storeSettings, expenseItems, expenseEntries, closings, categories: categoryList,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -1333,6 +1366,7 @@ function KasirApp() {
         if (data.expenseItems) await saveExpenseItems(data.expenseItems);
         if (data.expenseEntries) await saveExpenseEntries(data.expenseEntries);
         if (data.closings) await saveClosings(data.closings);
+        if (data.categories || data.products) await saveCategories(Array.from(new Set([...(data.categories || []), ...(data.products || []).map(p => p.category).filter(Boolean)])));
         window.alert('Import berhasil.');
       } catch (err) {
         window.alert('Gagal import: file tidak valid.');
@@ -1366,8 +1400,10 @@ function KasirApp() {
   // ---- kasir logic ----
   const categories = useMemo(() => {
     const set = new Set(products.map(p => p.category).filter(Boolean));
-    return ['Semua', ...Array.from(set)];
-  }, [products]);
+    const ordered = categoryList.filter(c => set.has(c));
+    const rest = Array.from(set).filter(c => !categoryList.includes(c));
+    return ['Semua', ...ordered, ...rest];
+  }, [products, categoryList]);
 
   const filteredProducts = useMemo(() => {
     return products.filter(p => {
@@ -1442,6 +1478,47 @@ function KasirApp() {
 
   const markBackedUp = () => saveBackupMeta({ lastBackupAt: Date.now(), snoozedUntil: null });
   const snoozeBackupReminder = () => saveBackupMeta({ ...backupMeta, snoozedUntil: Date.now() + 86400000 });
+
+  const saveCategories = async (next) => {
+    setCategoryList(next);
+    try {
+      const res = await window.storage.set('categories', JSON.stringify(next));
+      if (!res) setSaveError(true);
+    } catch (e) { setSaveError(true); }
+  };
+
+  const addCategory = async () => {
+    const name = catInput.trim();
+    if (!name) return;
+    if (categoryList.some(c => c.toLowerCase() === name.toLowerCase())) { window.alert('Kategori itu sudah ada.'); return; }
+    await saveCategories([...categoryList, name]);
+    setCatInput('');
+  };
+
+  const renameCategory = async (old) => {
+    const name = (window.prompt('Ubah nama kategori:', old) || '').trim();
+    if (!name || name === old) return;
+    if (categoryList.some(c => c !== old && c.toLowerCase() === name.toLowerCase())) { window.alert('Kategori itu sudah ada.'); return; }
+    await saveCategories(categoryList.map(c => (c === old ? name : c)));
+    if (products.some(p => p.category === old)) await saveProducts(products.map(p => (p.category === old ? { ...p, category: name } : p)));
+    if (activeCategory === old) setActiveCategory(name);
+  };
+
+  const deleteCategory = async (cat) => {
+    const used = products.filter(p => p.category === cat).length;
+    if (used > 0) { window.alert(`Kategori "${cat}" masih dipakai ${used} produk. Pindahkan produknya ke kategori lain dulu (edit produk), baru bisa dihapus.`); return; }
+    if (!window.confirm(`Hapus kategori "${cat}"?`)) return;
+    await saveCategories(categoryList.filter(c => c !== cat));
+  };
+
+  const moveCategory = async (cat, dir) => {
+    const i = categoryList.indexOf(cat);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= categoryList.length) return;
+    const next = [...categoryList];
+    [next[i], next[j]] = [next[j], next[i]];
+    await saveCategories(next);
+  };
 
   const saveClosings = async (next) => {
     setClosings(next);
@@ -1540,6 +1617,7 @@ function KasirApp() {
   }, 0);
 
   const submitProduct = async () => {
+    if (!pForm.category) { window.alert('Pilih kategori dulu. Kalau belum ada, buat di bagian Kategori.'); return; }
     if (!pForm.name.trim() || pForm.price === '' || pForm.stock === '') return;
     const payload = {
       name: pForm.name.trim() + (pForm.size ? ' ' + pForm.size : ''),
@@ -1581,6 +1659,7 @@ function KasirApp() {
     );
     if (!ok) return;
     await saveProducts(next);
+    await saveCategories(Array.from(new Set([...categoryList, ...next.map(p => p.category).filter(Boolean)])));
     window.alert('Menu berhasil diimpor. Isi resep dan stok produk baru di tab Produk.');
   };
 
@@ -2255,6 +2334,44 @@ function KasirApp() {
 
           {activeTab === 'produk' && (
             <div>
+              <div className="ka-cat-box">
+                <div className="ka-cat-head" onClick={() => setCatOpen(o => !o)}>
+                  <div>
+                    <h3>Kategori <span className="ka-cat-count">{categoryList.length}</span></h3>
+                    <p>Buat kategori dulu, lalu pilih saat menambah produk.</p>
+                  </div>
+                  <span className="ka-cat-toggle">{catOpen ? '▲' : '▼'}</span>
+                </div>
+                {catOpen && (
+                  <>
+                    <div className="ka-cat-add">
+                      <input value={catInput} onChange={e => setCatInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') addCategory(); }} placeholder="Kategori baru, contoh: Coffee" />
+                      <button className="ka-btn primary" style={{ width: 'auto' }} onClick={addCategory}>Tambah</button>
+                    </div>
+                    {categoryList.length === 0 ? (
+                      <p className="ka-cat-hint">Belum ada kategori.</p>
+                    ) : (
+                      <div className="ka-cat-rows">
+                        {categoryList.map((c, i) => (
+                          <div key={c} className="ka-cat-row">
+                            <div className="ka-cat-name">
+                              <b>{c}</b>
+                              <small>{products.filter(p => p.category === c).length} produk</small>
+                            </div>
+                            <div className="ka-cat-actions">
+                              <button type="button" className="ka-icon-btn" title="Naik" disabled={i === 0} onClick={() => moveCategory(c, -1)}>↑</button>
+                              <button type="button" className="ka-icon-btn" title="Turun" disabled={i === categoryList.length - 1} onClick={() => moveCategory(c, 1)}>↓</button>
+                              <button type="button" className="ka-icon-btn" title="Ubah nama" onClick={() => renameCategory(c)}>✏️</button>
+                              <button type="button" className="ka-icon-btn danger" title="Hapus" onClick={() => deleteCategory(c)}>🗑</button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <p className="ka-cat-hint">Urutan di sini sama dengan urutan di layar kasir.</p>
+                  </>
+                )}
+              </div>
               <div className="ka-produk-head">
                 <h2>{products.length} produk terdaftar</h2>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -2845,12 +2962,12 @@ function KasirApp() {
             </div>
             <div className="ka-field">
               <label>Kategori</label>
-              <div className="ka-chips" style={{ marginBottom: 8 }}>
-                {Array.from(new Set([...CATEGORY_PRESETS, ...products.map(x => x.category).filter(Boolean)])).map(c => (
+              <div className="ka-chips" style={{ marginBottom: 4 }}>
+                {categoryList.map(c => (
                   <button type="button" key={c} className={`ka-chip ${pForm.category === c ? 'active' : ''}`} onClick={() => setPForm({ ...pForm, category: c })}>{c}</button>
                 ))}
               </div>
-              <input value={pForm.category} onChange={e => setPForm({ ...pForm, category: e.target.value })} placeholder="Contoh: Minuman" />
+              {categoryList.length === 0 && <p style={{ fontSize: 12.5, color: 'var(--danger)', margin: 0 }}>Belum ada kategori. Tutup form ini, lalu buat dulu di bagian Kategori (tab Produk).</p>}
             </div>
 
             <div className="ka-recipe-section">
