@@ -290,10 +290,23 @@ const STYLE = `
 .ka-cat-name b { font-size: calc(14px * var(--fs, 1)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ka-cat-name small { color: var(--ink-soft); font-size: calc(11.5px * var(--fs, 1)); }
 .ka-cat-actions { display: flex; gap: 4px; flex-shrink: 0; }
-.ka-icon-btn { width: 34px; height: 34px; display: flex; align-items: center; justify-content: center; border: 1px solid var(--border); border-radius: 8px; background: #fff; cursor: pointer; font-size: 14px; color: var(--ink, #1f2a24); }
-.ka-icon-btn:hover:not(:disabled) { background: var(--accent-light); }
-.ka-icon-btn:disabled { opacity: 0.3; cursor: default; }
-.ka-icon-btn.danger:hover:not(:disabled) { background: var(--danger-light); color: var(--danger); border-color: var(--danger); }
+.ka-cat-btn { width: 34px; height: 34px; display: flex; align-items: center; justify-content: center; border: 1px solid var(--border); border-radius: 8px; background: #fff; cursor: pointer; font-size: 14px; color: var(--ink, #1f2a24); }
+.ka-cat-btn:hover:not(:disabled) { background: var(--accent-light); }
+.ka-cat-btn:disabled { opacity: 0.3; cursor: default; }
+.ka-cat-btn.danger:hover:not(:disabled) { background: var(--danger-light); color: var(--danger); border-color: var(--danger); }
+.ka-group-row td { background: var(--accent-light); color: var(--accent-dark); font-weight: 700; font-size: calc(12.5px * var(--fs, 1)); letter-spacing: 0.02em; }
+.ka-group-row small { font-weight: 500; color: var(--ink-soft); margin-left: 6px; }
+.ka-explain { margin-bottom: 14px; }
+.ka-explain-toggle { width: 100%; display: flex; justify-content: space-between; align-items: center; background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 11px 16px; cursor: pointer; font-family: inherit; font-weight: 600; font-size: calc(13.5px * var(--fs, 1)); color: var(--ink, #1f2a24); }
+.ka-explain-body { background: #fff; border: 1px solid var(--border); border-top: none; border-radius: 0 0 12px 12px; padding: 4px 16px 12px; font-size: calc(13px * var(--fs, 1)); line-height: 1.55; }
+.ka-explain-body ol { margin: 8px 0 0; padding-left: 20px; }
+.ka-explain-body li { margin-bottom: 6px; }
+.ka-month-group { margin-bottom: 22px; }
+.ka-month-head { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; background: var(--accent-light); border: 1px solid var(--border); border-radius: 12px; padding: 12px 16px; cursor: pointer; margin-bottom: 12px; }
+.ka-month-title { font-weight: 700; font-size: calc(15px * var(--fs, 1)); display: flex; align-items: center; gap: 6px; }
+.ka-month-total { font-weight: 700; font-size: calc(16px * var(--fs, 1)); color: var(--accent-dark); }
+.ka-month-meta { grid-column: 1 / -1; font-size: calc(12px * var(--fs, 1)); color: var(--ink-soft); }
+.ka-month-body { padding-left: 2px; }
 .ka-cat-hint { margin: 0; padding: 8px 16px 12px; font-size: calc(12px * var(--fs, 1)); color: var(--ink-soft); }
 
 .ka-cart {
@@ -645,6 +658,8 @@ const MENU_RENAMES = {
 const SIZE_OPTIONS = [['', 'Tanpa ukuran'], ['S', 'S · 14 oz'], ['M', 'M · 16 oz'], ['J', 'J · 22 oz']];
 const SIZE_ORDER = { S: 1, M: 2, J: 3 };
 const CATEGORY_PRESETS = ['Coffee', 'Non Coffee', 'Add-on'];
+const EXP_CATEGORY_PRESETS = ['Bahan Baku', 'Kemasan', 'Operasional'];
+const guessExpCategory = (n) => (/gelas|plastik|sedotan|tutup|cup|kemasan|botol|kantong/i.test(n) ? 'Kemasan' : /\bgas\b|listrik|\bair\b|sewa|gaji|wifi|internet|pulsa/i.test(n) ? 'Operasional' : 'Bahan Baku');
 // ukuran dibaca dari field `size`, atau dari akhiran nama (S/M/J, Reguler, Large, Jumbo) untuk produk lama
 const parseNameSize = (p) => {
   const strip = (n) => n.replace(/\s+(S|M|J)$/i, '');
@@ -666,6 +681,49 @@ const clusterProducts = (items) => {
   return out;
 };
 
+function CategoryBox({ title, hint, footnote, list, countOf, unit, onAdd, onRename, onMove, onDelete, placeholder }) {
+  const [open, setOpen] = useState(true);
+  const [input, setInput] = useState('');
+  const add = async () => { const ok = await onAdd(input); if (ok !== false) setInput(''); };
+  return (
+    <div className="ka-cat-box">
+      <div className="ka-cat-head" onClick={() => setOpen(o => !o)}>
+        <div>
+          <h3>{title} <span className="ka-cat-count">{list.length}</span></h3>
+          <p>{hint}</p>
+        </div>
+        <span className="ka-cat-toggle">{open ? '▲' : '▼'}</span>
+      </div>
+      {open && (
+        <>
+          <div className="ka-cat-add">
+            <input value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') add(); }} placeholder={placeholder} />
+            <button className="ka-btn primary" style={{ width: 'auto' }} onClick={add}>Tambah</button>
+          </div>
+          {list.length === 0 ? (
+            <p className="ka-cat-hint">Belum ada kategori.</p>
+          ) : (
+            <div className="ka-cat-rows">
+              {list.map((c, i) => (
+                <div key={c} className="ka-cat-row">
+                  <div className="ka-cat-name"><b>{c}</b><small>{countOf(c)} {unit}</small></div>
+                  <div className="ka-cat-actions">
+                    <button type="button" className="ka-cat-btn" title="Naik" disabled={i === 0} onClick={() => onMove(c, -1)}>↑</button>
+                    <button type="button" className="ka-cat-btn" title="Turun" disabled={i === list.length - 1} onClick={() => onMove(c, 1)}>↓</button>
+                    <button type="button" className="ka-cat-btn" title="Ubah nama" onClick={() => onRename(c)}>✏️</button>
+                    <button type="button" className="ka-cat-btn danger" title="Hapus" onClick={() => onDelete(c)}>🗑</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          {footnote && <p className="ka-cat-hint">{footnote}</p>}
+        </>
+      )}
+    </div>
+  );
+}
+
 function KasirApp() {
   const [ready, setReady] = useState(false);
   const [products, setProducts] = useState([]);
@@ -683,8 +741,9 @@ function KasirApp() {
   const [backupMeta, setBackupMeta] = useState({ lastBackupAt: null, snoozedUntil: null });
   const [closings, setClosings] = useState([]);
   const [categoryList, setCategoryList] = useState([]);
-  const [catInput, setCatInput] = useState('');
-  const [catOpen, setCatOpen] = useState(true);
+  const [expCategoryList, setExpCategoryList] = useState([]);
+  const [explainOpen, setExplainOpen] = useState(false);
+  const [collapsedMonths, setCollapsedMonths] = useState({});
   const [uiSettings, setUiSettings] = useState({ fontScale: 'medium' });
   const [closeDate, setCloseDate] = useState(toDateInputValue(new Date()));
   const [closeForm, setCloseForm] = useState({ openingCash: '', cashOut: '', counted: '', qrisReceived: '', note: '' });
@@ -777,6 +836,18 @@ function KasirApp() {
         if (ct && ct.value) loadedCats = JSON.parse(ct.value);
       } catch (e) { /* none yet */ }
       const mergedCats = Array.from(new Set([...(loadedCats || CATEGORY_PRESETS), ...loadedProducts.map(p => p.category).filter(Boolean)]));
+      let expItemsChanged = false;
+      loadedExpenseItems = loadedExpenseItems.map(it => {
+        if (it.category) return it;
+        expItemsChanged = true;
+        return { ...it, category: guessExpCategory(it.name) };
+      });
+      let loadedExpCats = null;
+      try {
+        const ec = await window.storage.get('expense-categories');
+        if (ec && ec.value) loadedExpCats = JSON.parse(ec.value);
+      } catch (e) { /* none yet */ }
+      const mergedExpCats = Array.from(new Set([...(loadedExpCats || EXP_CATEGORY_PRESETS), ...loadedExpenseItems.map(it => it.category).filter(Boolean)]));
       setProducts(loadedProducts);
       setTransactions(loadedTransactions);
       setStoreSettings(loadedSettings);
@@ -787,6 +858,13 @@ function KasirApp() {
       setBackupMeta(loadedBackupMeta);
       setClosings(loadedClosings);
       setCategoryList(mergedCats);
+      setExpCategoryList(mergedExpCats);
+      if (!loadedExpCats || mergedExpCats.length !== loadedExpCats.length) {
+        try { window.storage.set('expense-categories', JSON.stringify(mergedExpCats)); } catch (e) { /* ignore */ }
+      }
+      if (expItemsChanged) {
+        try { window.storage.set('expense-items', JSON.stringify(loadedExpenseItems)); } catch (e) { /* ignore */ }
+      }
       if (!loadedCats || mergedCats.length !== loadedCats.length) {
         try { window.storage.set('categories', JSON.stringify(mergedCats)); } catch (e) { /* ignore */ }
       }
@@ -828,18 +906,19 @@ function KasirApp() {
     } catch (e) { setSaveError(true); }
   };
 
-  const openNewExpenseItem = () => { setEiForm({ name: '', unit: '', price: '', baseQty: '1', baseUnit: '' }); setExpenseItemModal('new'); };
+  const openNewExpenseItem = () => { setEiForm({ name: '', category: '', unit: '', price: '', baseQty: '1', baseUnit: '' }); setExpenseItemModal('new'); };
   const openEditExpenseItem = (it) => {
-    setEiForm({ name: it.name, unit: it.unit || '', price: String(it.price), baseQty: String(itemBaseQty(it)), baseUnit: itemBaseUnit(it) });
+    setEiForm({ name: it.name, category: it.category || '', unit: it.unit || '', price: String(it.price), baseQty: String(itemBaseQty(it)), baseUnit: itemBaseUnit(it) });
     setExpenseItemModal(it);
   };
 
   const submitExpenseItem = async () => {
     if (!eiForm.name.trim()) return;
+    if (!eiForm.category) { window.alert('Pilih kategori bahan dulu. Kalau belum ada, buat di bagian Kategori Bahan.'); return; }
     const unit = eiForm.unit.trim();
     const baseQty = parseFloat(eiForm.baseQty) > 0 ? parseFloat(eiForm.baseQty) : 1;
     const baseUnit = eiForm.baseUnit.trim() || unit;
-    const payload = { name: eiForm.name.trim(), unit, price: Math.max(0, parseFloat(eiForm.price) || 0), baseQty, baseUnit };
+    const payload = { name: eiForm.name.trim(), category: eiForm.category, unit, price: Math.max(0, parseFloat(eiForm.price) || 0), baseQty, baseUnit };
     if (expenseItemModal === 'new') {
       await saveExpenseItems([...expenseItems, { id: uid(), ...payload }]);
     } else {
@@ -938,7 +1017,7 @@ function KasirApp() {
       exportedAt: new Date().toISOString(),
       app: 'warung-kasir-backup',
       version: 1,
-      products, transactions, storeSettings, expenseItems, expenseEntries, closings, categories: categoryList,
+      products, transactions, storeSettings, expenseItems, expenseEntries, closings, categories: categoryList, expenseCategories: expCategoryList,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -1366,6 +1445,7 @@ function KasirApp() {
         if (data.expenseItems) await saveExpenseItems(data.expenseItems);
         if (data.expenseEntries) await saveExpenseEntries(data.expenseEntries);
         if (data.closings) await saveClosings(data.closings);
+        if (data.expenseCategories || data.expenseItems) await saveExpCategories(Array.from(new Set([...(data.expenseCategories || []), ...(data.expenseItems || []).map(it => it.category).filter(Boolean)])));
         if (data.categories || data.products) await saveCategories(Array.from(new Set([...(data.categories || []), ...(data.products || []).map(p => p.category).filter(Boolean)])));
         window.alert('Import berhasil.');
       } catch (err) {
@@ -1487,12 +1567,12 @@ function KasirApp() {
     } catch (e) { setSaveError(true); }
   };
 
-  const addCategory = async () => {
-    const name = catInput.trim();
-    if (!name) return;
-    if (categoryList.some(c => c.toLowerCase() === name.toLowerCase())) { window.alert('Kategori itu sudah ada.'); return; }
+  const addCategory = async (rawName) => {
+    const name = (rawName || '').trim();
+    if (!name) return false;
+    if (categoryList.some(c => c.toLowerCase() === name.toLowerCase())) { window.alert('Kategori itu sudah ada.'); return false; }
     await saveCategories([...categoryList, name]);
-    setCatInput('');
+    return true;
   };
 
   const renameCategory = async (old) => {
@@ -1518,6 +1598,46 @@ function KasirApp() {
     const next = [...categoryList];
     [next[i], next[j]] = [next[j], next[i]];
     await saveCategories(next);
+  };
+
+  const saveExpCategories = async (next) => {
+    setExpCategoryList(next);
+    try {
+      const res = await window.storage.set('expense-categories', JSON.stringify(next));
+      if (!res) setSaveError(true);
+    } catch (e) { setSaveError(true); }
+  };
+
+  const addExpCategory = async (rawName) => {
+    const name = (rawName || '').trim();
+    if (!name) return false;
+    if (expCategoryList.some(c => c.toLowerCase() === name.toLowerCase())) { window.alert('Kategori itu sudah ada.'); return false; }
+    await saveExpCategories([...expCategoryList, name]);
+    return true;
+  };
+
+  const renameExpCategory = async (old) => {
+    const name = (window.prompt('Ubah nama kategori:', old) || '').trim();
+    if (!name || name === old) return;
+    if (expCategoryList.some(c => c !== old && c.toLowerCase() === name.toLowerCase())) { window.alert('Kategori itu sudah ada.'); return; }
+    await saveExpCategories(expCategoryList.map(c => (c === old ? name : c)));
+    if (expenseItems.some(it => it.category === old)) await saveExpenseItems(expenseItems.map(it => (it.category === old ? { ...it, category: name } : it)));
+  };
+
+  const deleteExpCategory = async (cat) => {
+    const used = expenseItems.filter(it => it.category === cat).length;
+    if (used > 0) { window.alert(`Kategori "${cat}" masih dipakai ${used} bahan. Pindahkan bahannya ke kategori lain dulu (edit bahan), baru bisa dihapus.`); return; }
+    if (!window.confirm(`Hapus kategori "${cat}"?`)) return;
+    await saveExpCategories(expCategoryList.filter(c => c !== cat));
+  };
+
+  const moveExpCategory = async (cat, dir) => {
+    const i = expCategoryList.indexOf(cat);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= expCategoryList.length) return;
+    const next = [...expCategoryList];
+    [next[i], next[j]] = [next[j], next[i]];
+    await saveExpCategories(next);
   };
 
   const saveClosings = async (next) => {
@@ -1734,6 +1854,23 @@ function KasirApp() {
     });
     return groups.map(g => ({ ...g, itemBreakdown: Object.values(g.itemMap).sort((a, b) => b.qty - a.qty) }));
   }, [transactions]);
+
+  const transactionsByMonth = useMemo(() => {
+    const months = [];
+    transactionsByDate.forEach((g, gi) => {
+      const d = new Date(g.items[0].timestamp);
+      const key = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+      let m = months[months.length - 1];
+      if (!m || m.key !== key) {
+        m = { key, label: d.toLocaleDateString('id-ID', { month: 'long', year: 'numeric' }), days: [], total: 0, count: 0, cups: 0, cash: 0, qris: 0, first: months.length === 0 };
+        months.push(m);
+      }
+      m.days.push({ ...g, gi });
+      m.total += g.total; m.count += g.items.length; m.cash += g.cash; m.qris += g.qris;
+      g.items.forEach(t => t.items.forEach(it => { m.cups += it.qty; }));
+    });
+    return months;
+  }, [transactionsByDate]);
 
   // ---- tutup kasir harian ----
   const safeCloseDate = closeDate || toDateInputValue(new Date());
@@ -2334,44 +2471,16 @@ function KasirApp() {
 
           {activeTab === 'produk' && (
             <div>
-              <div className="ka-cat-box">
-                <div className="ka-cat-head" onClick={() => setCatOpen(o => !o)}>
-                  <div>
-                    <h3>Kategori <span className="ka-cat-count">{categoryList.length}</span></h3>
-                    <p>Buat kategori dulu, lalu pilih saat menambah produk.</p>
-                  </div>
-                  <span className="ka-cat-toggle">{catOpen ? '▲' : '▼'}</span>
-                </div>
-                {catOpen && (
-                  <>
-                    <div className="ka-cat-add">
-                      <input value={catInput} onChange={e => setCatInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') addCategory(); }} placeholder="Kategori baru, contoh: Coffee" />
-                      <button className="ka-btn primary" style={{ width: 'auto' }} onClick={addCategory}>Tambah</button>
-                    </div>
-                    {categoryList.length === 0 ? (
-                      <p className="ka-cat-hint">Belum ada kategori.</p>
-                    ) : (
-                      <div className="ka-cat-rows">
-                        {categoryList.map((c, i) => (
-                          <div key={c} className="ka-cat-row">
-                            <div className="ka-cat-name">
-                              <b>{c}</b>
-                              <small>{products.filter(p => p.category === c).length} produk</small>
-                            </div>
-                            <div className="ka-cat-actions">
-                              <button type="button" className="ka-icon-btn" title="Naik" disabled={i === 0} onClick={() => moveCategory(c, -1)}>↑</button>
-                              <button type="button" className="ka-icon-btn" title="Turun" disabled={i === categoryList.length - 1} onClick={() => moveCategory(c, 1)}>↓</button>
-                              <button type="button" className="ka-icon-btn" title="Ubah nama" onClick={() => renameCategory(c)}>✏️</button>
-                              <button type="button" className="ka-icon-btn danger" title="Hapus" onClick={() => deleteCategory(c)}>🗑</button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                    <p className="ka-cat-hint">Urutan di sini sama dengan urutan di layar kasir.</p>
-                  </>
-                )}
-              </div>
+              <CategoryBox
+                title="Kategori Produk"
+                hint="Buat kategori dulu, lalu pilih saat menambah produk."
+                footnote="Urutan di sini sama dengan urutan di layar kasir."
+                list={categoryList}
+                unit="produk"
+                countOf={c => products.filter(p => p.category === c).length}
+                onAdd={addCategory} onRename={renameCategory} onMove={moveCategory} onDelete={deleteCategory}
+                placeholder="Kategori baru, contoh: Coffee"
+              />
               <div className="ka-produk-head">
                 <h2>{products.length} produk terdaftar</h2>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -2554,8 +2663,18 @@ function KasirApp() {
                   <p>Belum ada transaksi.</p>
                 </div>
               ) : (
-                transactionsByDate.map((group, idx) => {
-                  const isOpen = collapsedDates.hasOwnProperty(group.dateKey) ? !collapsedDates[group.dateKey] : idx === 0;
+                transactionsByMonth.map(month => {
+                  const monthOpen = collapsedMonths.hasOwnProperty(month.key) ? !collapsedMonths[month.key] : month.first;
+                  return (
+                  <div key={month.key} className="ka-month-group">
+                    <div className="ka-month-head" onClick={() => setCollapsedMonths(prev => ({ ...prev, [month.key]: monthOpen }))}>
+                      <div className="ka-month-title"><span className={`ka-chevron ${monthOpen ? 'open' : ''}`}>▸</span> {month.label}</div>
+                      <div className="ka-month-total mono">{formatRupiah(month.total)}</div>
+                      <div className="ka-month-meta">{month.count} transaksi · {month.cups} item terjual · {month.days.length} hari ada penjualan · rata-rata {formatRupiah(Math.round(month.total / month.days.length))}/hari</div>
+                      <div className="ka-month-meta">💵 Tunai {formatRupiah(month.cash)} · 📱 QRIS {formatRupiah(month.qris)}</div>
+                    </div>
+                    {monthOpen && <div className="ka-month-body">{month.days.map(group => {
+                  const isOpen = collapsedDates.hasOwnProperty(group.dateKey) ? !collapsedDates[group.dateKey] : group.gi === 0;
                   return (
                   <div key={group.dateKey} className="ka-date-group">
                     <div className="ka-date-header ka-date-header-clickable" onClick={() => toggleDateGroup(group.dateKey)}>
@@ -2605,6 +2724,9 @@ function KasirApp() {
                       ))}
                     </div>
                     </>}
+                  </div>
+                  );
+                })}</div>}
                   </div>
                   );
                 })
@@ -2769,6 +2891,7 @@ function KasirApp() {
                 <div className="ka-summary-card ka-summary-card-clickable" onClick={() => setModalView('margin')}>
                   <div className="label"><Ico size={13}>📈</Ico> Margin · {periodLabel[marginPeriod]} <span className="ka-card-arrow">›</span></div>
                   <div className="value mono" style={{ color: marginByPeriod[marginPeriod] < 0 ? 'var(--danger)' : 'var(--accent)' }}>{formatRupiah(marginByPeriod[marginPeriod])}</div>
+                  <div className="ka-cell-sub">Pendapatan − Pengeluaran</div>
                   <div className="ka-period-toggle">
                     {['today', 'week', 'month'].map(p => (
                       <button key={p} className={marginPeriod === p ? 'active' : ''} onClick={(e) => { e.stopPropagation(); setMarginPeriod(p); }}>{periodLabel[p]}</button>
@@ -2776,12 +2899,36 @@ function KasirApp() {
                   </div>
                 </div>
                 <div className="ka-summary-card ka-summary-card-clickable" onClick={() => setModalView('expense')}>
-                  <div className="label"><Ico size={13}>💰</Ico> Total Semua Waktu <span className="ka-card-arrow">›</span></div>
+                  <div className="label"><Ico size={13}>💰</Ico> Total Pengeluaran · Semua Waktu <span className="ka-card-arrow">›</span></div>
                   <div className="value mono">{formatRupiah(allTimeExpenses)}</div>
                 </div>
               </div>
 
               {modalView === 'default' && <>
+              <div className="ka-explain">
+                <button type="button" className="ka-explain-toggle" onClick={() => setExplainOpen(o => !o)}>ℹ️ Cara kerja hitungan modal <span>{explainOpen ? '▲' : '▼'}</span></button>
+                {explainOpen && (
+                  <div className="ka-explain-body">
+                    <ol>
+                      <li><b>Catat bahan:</b> harga beli dan isinya. Contoh: bubuk coklat Rp85.000 per kg, isi 1 kg = 1.000 gram.</li>
+                      <li><b>Aplikasi hitung modal per satuan kecil:</b> harga ÷ isi. Rp85.000 ÷ 1.000 = <b>Rp85 per gram</b>.</li>
+                      <li><b>Isi resep di tab Produk:</b> jumlah bahan × modal per satuan kecil. Contoh 25 gram × Rp85 = Rp2.125. Semua bahan di resep dijumlahkan jadi <b>HPP</b> (modal per gelas).</li>
+                      <li><b>Untung per gelas</b> = harga jual − HPP. Contoh jual Rp10.000, HPP Rp6.400, untung Rp3.600.</li>
+                      <li><b>Kartu di atas:</b> Pengeluaran = total belanja yang dicatat di sini. Margin = Pendapatan − Pengeluaran (belanja yang dicatat, bukan HPP per gelas).</li>
+                    </ol>
+                  </div>
+                )}
+              </div>
+              <CategoryBox
+                title="Kategori Bahan"
+                hint="Kelompokkan bahan, contoh: Bahan Baku, Kemasan, Operasional."
+                footnote="Urutan di sini sama dengan urutan di daftar bahan."
+                list={expCategoryList}
+                unit="bahan"
+                countOf={c => expenseItems.filter(it => it.category === c).length}
+                onAdd={addExpCategory} onRename={renameExpCategory} onMove={moveExpCategory} onDelete={deleteExpCategory}
+                placeholder="Kategori baru, contoh: Kemasan"
+              />
               <div className="ka-produk-head">
                 <h2>Daftar Bahan & Harga</h2>
                 <div style={{ display: 'flex', gap: 8 }}>
@@ -2795,23 +2942,36 @@ function KasirApp() {
               <div className="ka-table-wrap" style={{ marginBottom: 26 }}>
                 <table className="ka-table">
                   <thead>
-                    <tr><th>Nama Bahan</th><th>Harga Beli</th><th>Isi per Satuan</th><th>Modal per Satuan Terkecil</th><th></th></tr>
+                    <tr><th>Bahan</th><th>Harga Beli</th><th>Isinya</th><th>Modal per satuan kecil (harga ÷ isi)</th><th></th></tr>
                   </thead>
                   <tbody>
-                    {expenseItems.map(it => (
-                      <tr key={it.id}>
-                        <td style={{ fontWeight: 600 }}>{it.name}</td>
-                        <td className="price-cell">{formatRupiah(it.price)}<div className="ka-cell-sub">per {it.unit || 'satuan'}</div></td>
-                        <td className="mono">{formatNumberId(itemBaseQty(it))} {itemBaseUnit(it) || '-'}</td>
-                        <td className="mono" style={{ fontWeight: 600 }}>{formatRupiahDec(itemCostPerBase(it))} / {itemBaseUnit(it) || 'satuan'}</td>
-                        <td>
-                          <div className="actions">
-                            <button className="ka-icon-btn" onClick={() => openEditExpenseItem(it)}><Ico size={14}>✏️</Ico></button>
-                            <button className="ka-icon-btn del" onClick={() => deleteExpenseItem(it.id)}><Ico size={14}>🗑️</Ico></button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                    {(() => {
+                      const isNone = (it) => !it.category || !expCategoryList.includes(it.category);
+                      const cats = [...expCategoryList, ...(expenseItems.some(isNone) ? ['__none'] : [])];
+                      return cats.map(cat => {
+                        const rows = expenseItems.filter(it => (cat === '__none' ? isNone(it) : it.category === cat));
+                        if (rows.length === 0) return null;
+                        return (
+                          <React.Fragment key={cat}>
+                            <tr className="ka-group-row"><td colSpan={5}>{cat === '__none' ? 'Tanpa kategori' : cat} <small>{rows.length} bahan</small></td></tr>
+                            {rows.map(it => (
+                              <tr key={it.id}>
+                                <td style={{ fontWeight: 600 }}>{it.name}</td>
+                                <td className="price-cell">{formatRupiah(it.price)}<div className="ka-cell-sub">per {it.unit || 'satuan'}</div></td>
+                                <td className="mono">1 {it.unit || 'satuan'} = {formatNumberId(itemBaseQty(it))} {itemBaseUnit(it) || '-'}</td>
+                                <td className="mono" style={{ fontWeight: 600 }}>{formatRupiahDec(itemCostPerBase(it))} / {itemBaseUnit(it) || 'satuan'}<div className="ka-cell-sub">{formatRupiah(it.price)} ÷ {formatNumberId(itemBaseQty(it))}</div></td>
+                                <td>
+                                  <div className="actions">
+                                    <button className="ka-icon-btn" onClick={() => openEditExpenseItem(it)}><Ico size={14}>✏️</Ico></button>
+                                    <button className="ka-icon-btn del" onClick={() => deleteExpenseItem(it.id)}><Ico size={14}>🗑️</Ico></button>
+                                  </div>
+                                </td>
+                              </tr>
+                            ))}
+                          </React.Fragment>
+                        );
+                      });
+                    })()}
                   </tbody>
                 </table>
               </div>
@@ -3018,6 +3178,15 @@ function KasirApp() {
             <div className="ka-field">
               <label>Nama Bahan</label>
               <input value={eiForm.name} onChange={e => setEiForm({ ...eiForm, name: e.target.value })} placeholder="Contoh: Gelas 22 oz" />
+            </div>
+            <div className="ka-field">
+              <label>Kategori</label>
+              <div className="ka-chips" style={{ marginBottom: 4 }}>
+                {expCategoryList.map(c => (
+                  <button type="button" key={c} className={`ka-chip ${eiForm.category === c ? 'active' : ''}`} onClick={() => setEiForm({ ...eiForm, category: c })}>{c}</button>
+                ))}
+              </div>
+              {expCategoryList.length === 0 && <p style={{ fontSize: 12.5, color: 'var(--danger)', margin: 0 }}>Belum ada kategori. Tutup form ini, lalu buat dulu di bagian Kategori Bahan.</p>}
             </div>
             <div className="ka-field">
               <label>1. Harga beli</label>
