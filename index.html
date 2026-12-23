@@ -306,6 +306,7 @@ const STYLE = `
 .ka-month-title { font-weight: 700; font-size: calc(15px * var(--fs, 1)); display: flex; align-items: center; gap: 6px; }
 .ka-month-total { font-weight: 700; font-size: calc(16px * var(--fs, 1)); color: var(--accent-dark); }
 .ka-month-meta { grid-column: 1 / -1; font-size: calc(12px * var(--fs, 1)); color: var(--ink-soft); }
+.ka-merge-select { max-width: 190px; padding: 6px 8px; border: 1px solid var(--rust); border-radius: 8px; background: #fff; font-family: inherit; font-size: calc(12px * var(--fs, 1)); color: var(--ink, #1f2a24); }
 .ka-month-body { padding-left: 2px; }
 .ka-cat-hint { margin: 0; padding: 8px 16px 12px; font-size: calc(12px * var(--fs, 1)); color: var(--ink-soft); }
 
@@ -743,6 +744,7 @@ function KasirApp() {
   const [categoryList, setCategoryList] = useState([]);
   const [expCategoryList, setExpCategoryList] = useState([]);
   const [explainOpen, setExplainOpen] = useState(false);
+  const [nameAliases, setNameAliases] = useState({});
   const [collapsedMonths, setCollapsedMonths] = useState({});
   const [uiSettings, setUiSettings] = useState({ fontScale: 'medium' });
   const [closeDate, setCloseDate] = useState(toDateInputValue(new Date()));
@@ -842,6 +844,11 @@ function KasirApp() {
         expItemsChanged = true;
         return { ...it, category: guessExpCategory(it.name) };
       });
+      let loadedAliases = {};
+      try {
+        const na = await window.storage.get('name-aliases');
+        if (na && na.value) loadedAliases = JSON.parse(na.value);
+      } catch (e) { /* none yet */ }
       let loadedExpCats = null;
       try {
         const ec = await window.storage.get('expense-categories');
@@ -858,6 +865,7 @@ function KasirApp() {
       setBackupMeta(loadedBackupMeta);
       setClosings(loadedClosings);
       setCategoryList(mergedCats);
+      setNameAliases(loadedAliases);
       setExpCategoryList(mergedExpCats);
       if (!loadedExpCats || mergedExpCats.length !== loadedExpCats.length) {
         try { window.storage.set('expense-categories', JSON.stringify(mergedExpCats)); } catch (e) { /* ignore */ }
@@ -1017,7 +1025,7 @@ function KasirApp() {
       exportedAt: new Date().toISOString(),
       app: 'warung-kasir-backup',
       version: 1,
-      products, transactions, storeSettings, expenseItems, expenseEntries, closings, categories: categoryList, expenseCategories: expCategoryList,
+      products, transactions, storeSettings, expenseItems, expenseEntries, closings, categories: categoryList, expenseCategories: expCategoryList, nameAliases,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -1057,7 +1065,7 @@ function KasirApp() {
       const asc = (a, b) => a.timestamp - b.timestamp;
       const payLabel = (t) => (t.paymentMethod === 'qris' ? 'QRIS' : 'Tunai');
       const hasRecipe = (p) => !!p && (p.recipe || []).length > 0;
-      const findProduct = (it) => products.find(p => p.name === it.name && p.price === it.price) || products.find(p => p.name === it.name);
+      const findProduct = (it) => { const nm = canonName(it.name); return products.find(p => p.name === nm && p.price === it.price) || products.find(p => p.name === nm); };
 
       const totalRevenue = sum(transactions, t => t.total);
       const totalExpense = sum(expenseEntries, e => e.total);
@@ -1119,7 +1127,7 @@ function KasirApp() {
         // diskon dibagi proporsional ke tiap item, supaya total per menu = total pendapatan
         const ratio = t.subtotal > 0 ? t.total / t.subtotal : 1;
         t.items.forEach(it => {
-          const m = menuSlot(it.name);
+          const m = menuSlot(canonName(it.name));
           const lineNet = it.price * it.qty * ratio;
           m.qty += it.qty;
           m.rev += lineNet;
@@ -1445,6 +1453,7 @@ function KasirApp() {
         if (data.expenseItems) await saveExpenseItems(data.expenseItems);
         if (data.expenseEntries) await saveExpenseEntries(data.expenseEntries);
         if (data.closings) await saveClosings(data.closings);
+        if (data.nameAliases) await saveNameAliases(data.nameAliases);
         if (data.expenseCategories || data.expenseItems) await saveExpCategories(Array.from(new Set([...(data.expenseCategories || []), ...(data.expenseItems || []).map(it => it.category).filter(Boolean)])));
         if (data.categories || data.products) await saveCategories(Array.from(new Set([...(data.categories || []), ...(data.products || []).map(p => p.category).filter(Boolean)])));
         window.alert('Import berhasil.');
@@ -1470,7 +1479,7 @@ function KasirApp() {
     await saveTransactions(transactions.filter(t => t.id !== trx.id));
     // kembalikan stok produk yang namanya cocok dengan item di transaksi ini
     const nextProducts = products.map(p => {
-      const sold = trx.items.find(it => it.name === p.name);
+      const sold = trx.items.find(it => canonName(it.name) === p.name);
       return sold ? { ...p, stock: p.stock + sold.qty } : p;
     });
     await saveProducts(nextProducts);
@@ -1640,6 +1649,20 @@ function KasirApp() {
     await saveExpCategories(next);
   };
 
+  const saveNameAliases = async (next) => {
+    setNameAliases(next);
+    try {
+      const res = await window.storage.set('name-aliases', JSON.stringify(next));
+      if (!res) setSaveError(true);
+    } catch (e) { setSaveError(true); }
+  };
+
+  const mergeItemName = async (oldName, targetName) => {
+    if (!oldName || !targetName || oldName === targetName) return;
+    if (!window.confirm(`Gabungkan "${oldName}" ke "${targetName}" di laporan?\n\nRiwayat transaksi lama tidak diubah. Hanya penghitungan di laporan yang digabung.`)) return;
+    await saveNameAliases({ ...nameAliases, [oldName]: targetName });
+  };
+
   const saveClosings = async (next) => {
     setClosings(next);
     try {
@@ -1754,6 +1777,7 @@ function KasirApp() {
       await saveProducts([...products, { id: uid(), ...payload }]);
     } else {
       await saveProducts(products.map(p => p.id === productModal.id ? { ...p, ...payload } : p));
+      if (productModal.name && productModal.name !== payload.name) await saveNameAliases({ ...nameAliases, [productModal.name]: payload.name });
     }
     closeProductModal();
   };
@@ -1798,26 +1822,42 @@ function KasirApp() {
   const todaysQris = todaysTransactions.filter(t => t.paymentMethod === 'qris').reduce((s, t) => s + t.total, 0);
   const todaysCash = todaysRevenue - todaysQris;
 
+  // nama lama di riwayat (hasil ganti nama produk) digabung ke nama produk yang sekarang
+  const canonName = useMemo(() => {
+    const lower = { ...MENU_RENAMES };
+    Object.entries(nameAliases).forEach(([k, v]) => { lower[(k || '').toLowerCase()] = v; });
+    return (name) => {
+      let n = name;
+      for (let i = 0; i < 6; i++) {
+        const nx = lower[(n || '').toLowerCase()];
+        if (!nx || nx === n) break;
+        n = nx;
+      }
+      return n;
+    };
+  }, [nameAliases]);
+
   const itemSalesSummary = useMemo(() => {
     const map = {};
     transactions.forEach(t => {
       const isToday = t.timestamp >= todayStart.getTime();
       const isThisWeek = t.timestamp >= weekStart.getTime();
       t.items.forEach(it => {
-        if (!map[it.name]) map[it.name] = { name: it.name, today: 0, thisWeek: 0 };
-        if (isThisWeek) map[it.name].thisWeek += it.qty;
-        if (isToday) map[it.name].today += it.qty;
+        const nm = canonName(it.name);
+        if (!map[nm]) map[nm] = { name: nm, today: 0, thisWeek: 0 };
+        if (isThisWeek) map[nm].thisWeek += it.qty;
+        if (isToday) map[nm].today += it.qty;
       });
     });
     return Object.values(map).sort((a, b) => b.thisWeek - a.thisWeek);
-  }, [transactions]);
+  }, [transactions, canonName]);
 
   const topSellingAllTime = useMemo(() => {
     const map = {};
-    transactions.forEach(t => t.items.forEach(it => { map[it.name] = (map[it.name] || 0) + it.qty; }));
+    transactions.forEach(t => t.items.forEach(it => { const nm = canonName(it.name); map[nm] = (map[nm] || 0) + it.qty; }));
     const sorted = Object.entries(map).sort((a, b) => b[1] - a[1]);
     return sorted.length ? { name: sorted[0][0], qty: sorted[0][1] } : null;
-  }, [transactions]);
+  }, [transactions, canonName]);
 
   const busiestHour = useMemo(() => {
     if (transactions.length === 0) return null;
@@ -1847,13 +1887,14 @@ function KasirApp() {
       if (t.paymentMethod === 'qris') { current.qris += t.total; current.qrisCount += 1; }
       else { current.cash += t.total; current.cashCount += 1; }
       t.items.forEach(it => {
-        if (!current.itemMap[it.name]) current.itemMap[it.name] = { name: it.name, qty: 0, total: 0 };
-        current.itemMap[it.name].qty += it.qty;
-        current.itemMap[it.name].total += it.price * it.qty;
+        const nm = canonName(it.name);
+        if (!current.itemMap[nm]) current.itemMap[nm] = { name: nm, qty: 0, total: 0 };
+        current.itemMap[nm].qty += it.qty;
+        current.itemMap[nm].total += it.price * it.qty;
       });
     });
     return groups.map(g => ({ ...g, itemBreakdown: Object.values(g.itemMap).sort((a, b) => b.qty - a.qty) }));
-  }, [transactions]);
+  }, [transactions, canonName]);
 
   const transactionsByMonth = useMemo(() => {
     const months = [];
@@ -2641,6 +2682,7 @@ function KasirApp() {
                           <th>Item</th>
                           <th>Hari Ini</th>
                           <th>Minggu Ini</th>
+                          <th></th>
                         </tr>
                       </thead>
                       <tbody>
@@ -2649,6 +2691,14 @@ function KasirApp() {
                             <td style={{ fontWeight: 600 }}>{it.name}</td>
                             <td className="mono">{it.today} pcs</td>
                             <td className="mono" style={{ fontWeight: 600, color: 'var(--rust)' }}>{it.thisWeek} pcs</td>
+                            <td>
+                              {!products.some(p => p.name === it.name) && (
+                                <select className="ka-merge-select" value="" onChange={e => { if (e.target.value) mergeItemName(it.name, e.target.value); }}>
+                                  <option value="">Nama lama · gabungkan ke…</option>
+                                  {products.map(p => <option key={p.id} value={p.name}>{p.name}</option>)}
+                                </select>
+                              )}
+                            </td>
                           </tr>
                         ))}
                       </tbody>
